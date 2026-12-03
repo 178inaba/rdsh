@@ -2260,6 +2260,28 @@ func TestQueryUpdateRejectsBadSchedules(t *testing.T) {
 	}
 }
 
+// TestQueryUpdateHonoursANarrowedIntervalList pins that the allowed
+// intervals are the instance's own rather than Redash's defaults: an
+// administrator who narrowed them to spare the warehouse is what the check
+// exists for, and the refusal lists only what this instance offers.
+func TestQueryUpdateHonoursANarrowedIntervalList(t *testing.T) {
+	f := &fakeServer{refreshIntervals: []int{3600, 86400}, savedQuerySchedule: dailySchedule(nil)}
+	srv := f.start(t)
+
+	_, err := runRdsh(t, srv, "", "query", "update", "7", "--schedule-interval", "1w")
+	if err == nil {
+		t.Fatal("error = nil, want an interval the instance does not offer refused")
+	}
+	if !strings.HasSuffix(err.Error(), "pass one of 1h, 1d") {
+		t.Errorf("error = %v, want it to list exactly the instance's intervals, 1h and 1d", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.updated != nil {
+		t.Errorf("update body = %v, want nothing sent", f.updated)
+	}
+}
+
 // TestQueryUpdateNoSchedule covers removing a schedule: an explicit null,
 // which is the only body that does it. No parameter is checked on the way,
 // since a query that runs no more needs no defaults to run with.
@@ -2297,6 +2319,12 @@ func TestQueryUpdateNoScheduleExcludesTheOthers(t *testing.T) {
 			_, err := runRdsh(t, srv, "", append([]string{"query", "update", "7", "--no-schedule"}, args...)...)
 			if err == nil {
 				t.Fatal("error = nil, want the combination refused")
+			}
+			// cobra's own wording for a mutually exclusive group, which says
+			// the refusal came from flag parsing rather than from a later
+			// check that happens to fail on the same arguments.
+			if !strings.Contains(err.Error(), "none of the others can be") {
+				t.Errorf("error = %v, want the flags refused as mutually exclusive", err)
 			}
 			assertNothingSent(t, f)
 		})
