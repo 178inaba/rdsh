@@ -2029,8 +2029,8 @@ func TestQueryCreateSchedule(t *testing.T) {
 }
 
 // TestQueryCreateWithoutScheduleAsksNothing keeps a create that sets no
-// schedule exactly what it was: no schedule key, and no request for the
-// instance's intervals it has no use for.
+// schedule from saying anything about one: no schedule key, and no request
+// for the instance's intervals it has no use for.
 func TestQueryCreateWithoutScheduleAsksNothing(t *testing.T) {
 	f := &fakeServer{}
 	srv := f.start(t)
@@ -2077,8 +2077,7 @@ func TestQueryCreateRejectsBadSchedules(t *testing.T) {
 		{"today", []string{"--schedule-interval", "1d", "--schedule-until", todayUTC()}, todayUTC()},
 		{"empty date", []string{"--schedule-interval", "1d", "--schedule-until", ""}, "--schedule-until"},
 		{"time without an interval", []string{"--schedule-time", "09:00"}, "--schedule-interval"},
-		{"day without an interval", []string{"--schedule-time", "09:00", "--schedule-day", "monday"},
-			"--schedule-interval"},
+		{"day without an interval", []string{"--schedule-day", "monday"}, "--schedule-interval"},
 		{"date without an interval", []string{"--schedule-until", futureDate}, "--schedule-interval"},
 		{"interval that is no duration", []string{"--schedule-interval", "daily"}, "daily"},
 	}
@@ -2220,8 +2219,8 @@ func TestQueryUpdateRejectsBadSchedules(t *testing.T) {
 	}{
 		{"time without an interval", dailySchedule(nil), []string{"--schedule-time", "10:00"},
 			"--schedule-interval"},
-		{"day without an interval", dailySchedule(nil), []string{"--schedule-time", "10:00",
-			"--schedule-day", "monday"}, "--schedule-interval"},
+		{"day without an interval", dailySchedule(nil), []string{"--schedule-day", "monday"},
+			"--schedule-interval"},
 		{"end date on a query with no schedule", nil, []string{"--schedule-until", futureDate},
 			"no schedule"},
 		{"end date on a schedule of nulls", map[string]any{"interval": nil, "time": nil,
@@ -2406,6 +2405,42 @@ func TestQueryUpdateScheduleAcceptsAUIRange(t *testing.T) {
 	if _, ok := sentSchedule(t, f, updatedBody); !ok {
 		t.Error("update carried no schedule, want one")
 	}
+}
+
+// TestQueryUpdateScheduleChecksTheQueryItWillBe holds the parameter check to
+// the query as the update leaves it rather than as it was read: a default
+// given in the same invocation is the recovery the refusal points to, and
+// new SQL that starts using a parameter without one is a run that would
+// fail.
+func TestQueryUpdateScheduleChecksTheQueryItWillBe(t *testing.T) {
+	noDefault := []map[string]any{{"name": "since", "title": "since", "type": "text"}}
+
+	t.Run("default given alongside", func(t *testing.T) {
+		f := &fakeServer{savedQuerySQL: "SELECT {{since}}", savedQueryParameters: noDefault}
+		srv := f.start(t)
+
+		if _, err := runRdsh(t, srv, "", "query", "update", "7",
+			"--schedule-interval", "1d", "--param-default", "since=2026-01-01"); err != nil {
+			t.Fatalf("query update error = %v", err)
+		}
+		if _, ok := sentSchedule(t, f, updatedBody); !ok {
+			t.Error("update carried no schedule, want one")
+		}
+	})
+
+	t.Run("new SQL using a parameter without a default", func(t *testing.T) {
+		f := &fakeServer{savedQuerySQL: "SELECT 1", savedQueryParameters: noDefault}
+		srv := f.start(t)
+
+		_, err := runRdsh(t, srv, "", "query", "update", "7", "SELECT {{since}}", "--schedule-interval", "1d")
+		if err == nil {
+			t.Fatal("error = nil, want the schedule refused")
+		}
+		if !strings.Contains(err.Error(), "{{since}}") {
+			t.Errorf("error = %v, want it to name {{since}}", err)
+		}
+		assertNotUpdated(t, f)
+	})
 }
 
 // TestQueryUpdateLeavesAnUnreadableScheduleAlone keeps a schedule rdsh

@@ -29,7 +29,7 @@ func TestScheduleIntervalFlagSet(t *testing.T) {
 }
 
 func TestScheduleIntervalFlagRejects(t *testing.T) {
-	for _, in := range []string{"", "0s", "-1h", "1.5s", "500ms", "d", "1.5d", "-1d", "0w", "daily", "1d12h"} {
+	for _, in := range []string{"", "0s", "-1h", "1.5s", "500ms", "d", "1.5d", "-1d", "0w", "daily", "1d12h", "144115188075855873d"} {
 		t.Run(in, func(t *testing.T) {
 			var f scheduleIntervalFlag
 			if err := f.Set(in); err == nil {

@@ -673,9 +673,9 @@ is how a query someone shared is run for a fresh result of its own.
 --format json prints one object carrying the query's metadata alongside the
 SQL: id, name, description, data_source_id, is_draft, url, query,
 visualizations — the charts on the query page, as id, type, name and their
-stored options — and schedule. That array is the only way to reach a
-visualization at all: Redash has no endpoint that reads one by ID, so it is
-where both the ID that ` + "`rdsh visualization update`" + ` and ` + "`delete`" + ` take
+stored options — and schedule. The visualizations array is the only way to
+reach a visualization at all: Redash has no endpoint that reads one by ID,
+so it is where both the ID that ` + "`rdsh visualization update`" + ` and ` + "`delete`" + ` take
 and the options an ` + "`--options-file`" + ` edit has to start from come from.
 
 schedule is the refresh schedule exactly as Redash stores it, or null when

@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -48,8 +49,10 @@ func (scheduleIntervalFlag) Type() string { return "duration" }
 func (f *scheduleIntervalFlag) Set(s string) error {
 	for suffix, unit := range map[string]int{"d": secondsPerDay, "w": secondsPerWeek} {
 		if count, ok := strings.CutSuffix(s, suffix); ok && isDigits(count) {
+			// The bound keeps n * unit from wrapping round to a small
+			// interval that would then pass as one the instance offers.
 			n, err := strconv.Atoi(count)
-			if err != nil || n == 0 {
+			if err != nil || n == 0 || n > math.MaxInt/unit {
 				return fmt.Errorf("%q is not a positive interval", s)
 			}
 			*f = scheduleIntervalFlag(n * unit)
