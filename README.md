@@ -79,7 +79,7 @@ Redash 26.3.0 and later link the result of a matching run to the query as it is 
 rdsh query create --name "signups (part)" --draft -f part.sql
 ```
 
-Editing a saved query keeps the same URL. The query is named by its ID or by its URL, and any combination of new SQL, `--name`, `--description`, and `--publish`/`--draft` can be changed in one call:
+Editing a saved query keeps the same URL. The query is named by its ID or by its URL, and any combination of new SQL, `--name`, `--description`, `--publish`/`--draft`, and the parameter and schedule flags below can be changed in one call:
 
 ```sh
 rdsh query update 42 -f signups.sql
@@ -117,6 +117,18 @@ still be renamed. Defining parameters is also a one-way move: once a query
 carries definitions, executing it with a name that is not among them is
 refused.
 
+Either command can also give the query a refresh schedule, so its page stays current without anyone refreshing it:
+
+```sh
+rdsh query create --name "Daily signups" --schedule-interval 1d --schedule-time 09:00 -f signups.sql
+rdsh query update 42 --schedule-interval 1w --schedule-time 09:00 --schedule-day monday --schedule-until 2027-01-01
+rdsh query update 42 --no-schedule
+```
+
+A schedule makes Redash execute the query repeatedly on its data source, each run spending warehouse time — and a query with no result yet runs on the scheduler's next pass, whatever `--schedule-time` says. `--schedule-time` and `--schedule-until` are UTC, not local time. The interval has to be one the instance offers (`REDASH_QUERY_REFRESH_INTERVALS`, which an administrator may have narrowed); the error lists them otherwise, in the notation the flag takes. A time needs an interval of whole days, and `--schedule-day` a time and an interval of whole weeks. A scheduled run fills each parameter from its stored default and nothing else, so setting a schedule is refused while any parameter the SQL uses has none.
+
+On `update`, `--schedule-interval`, `--schedule-time` and `--schedule-day` replace the three together, keeping the end date; `--schedule-until` alone changes only the end date, and `--schedule-until ""` clears it. `query show --format json` reports the schedule as stored.
+
 To find a saved query in the first place — its ID, or whether it is still a draft — list them. Without an argument the queries you can see come back newest first; with one, it is a full-text search the server answers in its own relevance order:
 
 ```sh
@@ -134,7 +146,7 @@ rdsh query show 42 > signups.sql
 rdsh run -f signups.sql
 ```
 
-`rdsh query show` takes the same ID or URL as `update`. Its `--format` is the one exception to the shared output formats: `json` is the only value it accepts — a multi-line SQL body does not fit a row format — and it prints one object with `id`, `name`, `description`, `data_source_id`, `is_draft`, `url`, `query`, and `visualizations` — the charts on the query page, each as `id`, `type`, `name` and its stored `options`. That array is the only way to find a visualization's ID, which `rdsh visualization update` and `delete` take. Without `--format`, the SQL itself is what comes out.
+`rdsh query show` takes the same ID or URL as `update`. Its `--format` is the one exception to the shared output formats: `json` is the only value it accepts — a multi-line SQL body does not fit a row format — and it prints one object with `id`, `name`, `description`, `data_source_id`, `is_draft`, `url`, `query`, `visualizations` — the charts on the query page, each as `id`, `type`, `name` and its stored `options` — and `schedule`. The `visualizations` array is the only way to find a visualization's ID, which `rdsh visualization update` and `delete` take. `schedule` is the refresh schedule exactly as Redash stores it, or `null` when there is none; a `"disabled": true` in it means Redash's scheduler gave up on it and no longer runs the query. Without `--format`, the SQL itself is what comes out.
 
 Reading the SQL back and running it returns a result of your own; it does not touch the one Redash shows everyone on the query page. That shared result — and any chart drawn from it — only moves when the saved query is executed, which is what `rdsh query refresh` does. It prints the rows in the same formats as `rdsh run` and refreshes the shared result in the same call:
 

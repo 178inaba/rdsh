@@ -49,6 +49,12 @@ type fakeRedash struct {
 	updatedViz     map[string]any // body of POST /api/visualizations/9
 	deletedViz     bool           // DELETE /api/visualizations/9 arrived
 	queryOptions   map[string]any // options served by GET /api/queries/7
+	// querySchedule is the schedule GET /api/queries/7 serves, as the raw
+	// JSON it is written with; nil leaves the key out.
+	querySchedule jsontext.Value
+	// configIntervals is what GET /api/config serves as
+	// client_config.queryRefreshIntervals; nil leaves the key out.
+	configIntervals []int
 	// nullQueryOptions serves options as an explicit null instead, which is
 	// a different shape from the key being absent.
 	nullQueryOptions bool
@@ -167,7 +173,17 @@ func (f *fakeRedash) server() *httptest.Server {
 		if f.visualizations != nil {
 			query["visualizations"] = f.visualizations
 		}
+		if f.querySchedule != nil {
+			query["schedule"] = f.querySchedule
+		}
 		writeJSON(w, query)
+	})
+	mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, _ *http.Request) {
+		clientConfig := map[string]any{"pageSize": 20}
+		if f.configIntervals != nil {
+			clientConfig["queryRefreshIntervals"] = f.configIntervals
+		}
+		writeJSON(w, map[string]any{"org_slug": "default", "client_config": clientConfig})
 	})
 	mux.HandleFunc("POST /api/queries/7/results", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -1295,5 +1311,138 @@ func TestDeleteVisualization(t *testing.T) {
 	defer f.mu.Unlock()
 	if !f.deletedViz {
 		t.Error("the delete never reached the server")
+	}
+}
+
+// TestGetQueryKeepsTheScheduleAsStored pins that the schedule is held as the
+// JSON it arrived as. Redash validates none of it, so another client can
+// store a shape rdsh does not expect, and reading the query — which show,
+// update and visualization create all do — must not fail over it.
+func TestGetQueryKeepsTheScheduleAsStored(t *testing.T) {
+	for _, stored := range []string{
+		`{"interval":86400,"time":"09:00","day_of_week":null,"until":null,"disabled":true}`,
+		`{}`,
+		`{"interval":"86400"}`,
+		`"every day"`,
+		`null`,
+	} {
+		t.Run(stored, func(t *testing.T) {
+			f := &fakeRedash{t: t, querySchedule: jsontext.Value(stored)}
+			srv := f.server()
+			defer srv.Close()
+
+			q, err := newTestClient(srv, "k").GetQuery(t.Context(), 7)
+			if err != nil {
+				t.Fatalf("GetQuery() error = %v", err)
+			}
+			if got := string(q.Schedule); got != stored {
+				t.Errorf("Schedule = %s, want %s", got, stored)
+			}
+		})
+	}
+}
+
+// TestCreateQuerySendsTheSchedule checks that a schedule travels on the
+// create itself with all four keys, the unused ones as null: the scheduler
+// reads each by subscript, and a missing one makes the server disable the
+// schedule without a word.
+func TestCreateQuerySendsTheSchedule(t *testing.T) {
+	f := &fakeRedash{t: t}
+	srv := f.server()
+	defer srv.Close()
+
+	at := "09:00"
+	if _, err := newTestClient(srv, "k").CreateQuery(t.Context(), redash.NewQuery{
+		Name: "saved", Query: "SELECT 1", DataSourceID: 3,
+		Schedule: &redash.Schedule{Interval: 86400, Time: &at},
+	}); err != nil {
+		t.Fatalf("CreateQuery() error = %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	want := map[string]any{"interval": float64(86400), "time": "09:00", "day_of_week": nil, "until": nil}
+	if !reflect.DeepEqual(f.createdQuery["schedule"], want) {
+		t.Errorf("created query schedule = %v, want %v", f.createdQuery["schedule"], want)
+	}
+}
+
+// TestCreateQueryOmitsTheSchedule keeps a create without one from saying
+// anything about a schedule at all.
+func TestCreateQueryOmitsTheSchedule(t *testing.T) {
+	f := &fakeRedash{t: t}
+	srv := f.server()
+	defer srv.Close()
+
+	if _, err := newTestClient(srv, "k").CreateQuery(t.Context(), redash.NewQuery{
+		Name: "saved", Query: "SELECT 1", DataSourceID: 3,
+	}); err != nil {
+		t.Fatalf("CreateQuery() error = %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.createdQuery["schedule"]; ok {
+		t.Errorf("created query body = %v, want no schedule key", f.createdQuery)
+	}
+}
+
+// TestUpdateQuerySchedule covers the three things an update can say about a
+// schedule, which are three different request bodies: nothing (the key is
+// left out and the schedule kept), a new one, and none (an explicit null,
+// which is what removes it).
+func TestUpdateQuerySchedule(t *testing.T) {
+	day, until := "Monday", "2099-01-01"
+	tests := []struct {
+		name string
+		u    redash.QueryUpdate
+		want string
+	}{
+		{"untouched", redash.QueryUpdate{}, `{}`},
+		{"set", redash.QueryUpdate{Schedule: &redash.ScheduleChange{Schedule: &redash.Schedule{
+			Interval: 604800, DayOfWeek: &day, Until: &until,
+		}}}, `{"schedule":{"interval":604800,"time":null,"day_of_week":"Monday","until":"2099-01-01"}}`},
+		{"removed", redash.QueryUpdate{Schedule: &redash.ScheduleChange{}}, `{"schedule":null}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &fakeRedash{t: t}
+			srv := f.server()
+			defer srv.Close()
+
+			if _, err := newTestClient(srv, "k").UpdateQuery(t.Context(), 7, tt.u); err != nil {
+				t.Fatalf("UpdateQuery() error = %v", err)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if got := string(f.updatedRaw); got != tt.want {
+				t.Errorf("updated query body = %s, want %s", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestQueryRefreshIntervals(t *testing.T) {
+	f := &fakeRedash{t: t, configIntervals: []int{60, 3600, 86400}}
+	srv := f.server()
+	defer srv.Close()
+
+	got, err := newTestClient(srv, "k").QueryRefreshIntervals(t.Context())
+	if err != nil {
+		t.Fatalf("QueryRefreshIntervals() error = %v", err)
+	}
+	if want := []int{60, 3600, 86400}; !reflect.DeepEqual(got, want) {
+		t.Errorf("QueryRefreshIntervals() = %v, want %v", got, want)
+	}
+}
+
+// TestQueryRefreshIntervalsMissing refuses rather than reading an absent
+// list as an empty one: an empty list would refuse every interval with an
+// error that lists nothing, blaming the caller for the server's silence.
+func TestQueryRefreshIntervalsMissing(t *testing.T) {
+	f := &fakeRedash{t: t}
+	srv := f.server()
+	defer srv.Close()
+
+	if _, err := newTestClient(srv, "k").QueryRefreshIntervals(t.Context()); err == nil {
+		t.Fatal("QueryRefreshIntervals() error = nil, want one saying the server reported no intervals")
 	}
 }
