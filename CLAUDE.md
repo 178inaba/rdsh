@@ -15,7 +15,7 @@ rdsh's primary consumer is an AI coding agent calling it from a shell; the conve
 
 ## Code conventions
 
-Shared across the sibling CLIs (cflio, rdsh, slio):
+Shared across the sibling CLIs (atlio, rdsh, slio):
 
 - cobra commands are wired constructor-style (`newXCmd()` returning `*cobra.Command`); no package-level command or flag variables.
 - Output formatting lives in `internal/format`. An API-client package is named after the service, and its main file after the package.
