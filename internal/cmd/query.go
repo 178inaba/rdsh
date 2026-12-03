@@ -35,6 +35,7 @@ func newQueryCreateCmd(g *globalFlags) *cobra.Command {
 		draft       bool
 		refresh     bool
 		params      paramFlagValues
+		schedule    scheduleFlagValues
 		timeout     timeoutFlag
 	)
 	cmd := &cobra.Command{
@@ -77,11 +78,16 @@ pattern may contain one.
 Every parameter the SQL uses has to be covered, and defining any of them is
 a one-way move: once a query carries definitions, executing it with a name
 that is not among them is refused. Range, enum and dropdown-query parameters
-are the Redash UI's to define.`,
+are the Redash UI's to define.
+
+` + scheduleHelp + `
+
+--schedule-interval is required for any schedule here; --schedule-time,
+--schedule-day and --schedule-until refine it.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runQueryCreate(cmd, args, g, name, description, file, dataSource,
-				draft, refresh, params, timeout.Duration())
+				draft, refresh, params, schedule, timeout.Duration())
 		},
 	}
 	cmd.Flags().StringVar(&name, "name", "", "name of the saved query (required)")
@@ -93,9 +99,24 @@ are the Redash UI's to define.`,
 		"execute the query once after saving it, so its page opens with a result "+
 			"(--timeout bounds that execution too)")
 	addParamDefinitionFlags(cmd, &params)
+	addScheduleFlags(cmd, &schedule, false)
 	addTimeoutFlag(cmd, &timeout, serverTimeoutUsage)
 	return cmd
 }
+
+// scheduleHelp is what create and update both say about a schedule, which
+// means the same on either.
+const scheduleHelp = `A schedule makes Redash execute the query repeatedly on its data source,
+every --schedule-interval, until --schedule-until if one is given — each run
+spends warehouse time and advances what everyone sees on the query page. A
+query with no result yet is executed on the scheduler's next pass, whatever
+--schedule-time says. The interval has to be one the instance offers, and
+the error lists them when it is not. --schedule-time (HH:MM) and
+--schedule-until (YYYY-MM-DD) are in UTC, not local time; a time needs an
+interval of whole days, and --schedule-day needs a time and an interval of
+whole weeks. A scheduled run fills each parameter from its stored default
+and nothing else, so a schedule is refused while any parameter the SQL uses
+has none.`
 
 // addParamDefinitionFlags declares the three flags that define a saved
 // query's parameters. create and update take the same set, and mean the same
@@ -110,7 +131,7 @@ func addParamDefinitionFlags(cmd *cobra.Command, params *paramFlagValues) {
 }
 
 func runQueryCreate(cmd *cobra.Command, args []string, g *globalFlags, name, description, file, dataSource string,
-	draft, refresh bool, params paramFlagValues, timeout time.Duration) error {
+	draft, refresh bool, params paramFlagValues, scheduleFlags scheduleFlagValues, timeout time.Duration) error {
 	// Checked before anything that talks to the server, so a bad invocation
 	// cannot leave a query behind. --timeout needs no check of its own:
 	// timeoutFlag refuses a negative duration as the flags are parsed.
@@ -136,6 +157,21 @@ func runQueryCreate(cmd *cobra.Command, args []string, g *globalFlags, name, des
 		return err
 	}
 
+	// The schedule too, all but the one check that needs the server.
+	request, err := readScheduleFlags(cmd, scheduleFlags, true)
+	if err != nil {
+		return err
+	}
+	var schedule *redash.Schedule
+	if request.sets() {
+		if schedule, err = request.compose(nil); err != nil {
+			return err
+		}
+		if err := checkScheduleParams(sql, definitions); err != nil {
+			return err
+		}
+	}
+
 	conn, err := resolveConnection(g.profile)
 	if err != nil {
 		return err
@@ -144,6 +180,12 @@ func runQueryCreate(cmd *cobra.Command, args []string, g *globalFlags, name, des
 
 	ctx, cancel := withTimeout(cmd.Context(), timeout)
 	defer cancel()
+
+	if schedule != nil {
+		if err := checkScheduleInterval(ctx, client, schedule.Interval, timeout); err != nil {
+			return err
+		}
+	}
 
 	dsID, err := resolveDataSource(ctx, client, dataSource, conn.DataSource)
 	if err != nil {
@@ -168,6 +210,9 @@ func runQueryCreate(cmd *cobra.Command, args []string, g *globalFlags, name, des
 		DataSourceID: dsID,
 		Description:  description,
 		Options:      options,
+		// On the create rather than a follow-up update, so there is no
+		// moment the query is saved without the schedule it was asked for.
+		Schedule: schedule,
 	})
 	if err != nil {
 		return timeoutOr(err, timeout, "query")
@@ -246,6 +291,7 @@ func newQueryUpdateCmd(g *globalFlags) *cobra.Command {
 		publish     bool
 		draft       bool
 		params      paramFlagValues
+		schedule    scheduleFlagValues
 		timeout     timeoutFlag
 	)
 	cmd := &cobra.Command{
@@ -277,10 +323,20 @@ does not, so a query whose parameters have no defaults can still be renamed.
 
 Defining a parameter on a query that had none is a one-way move: from then
 on, executing it with a name that is not among its definitions is refused,
-which includes an ` + "`rdsh query refresh --param`" + ` that used to work.`,
+which includes an ` + "`rdsh query refresh --param`" + ` that used to work.
+
+` + scheduleHelp + `
+
+On a query that has a schedule, --schedule-interval, --schedule-time and
+--schedule-day replace the three together — the ones not given are cleared,
+so a time or a day needs the interval alongside it — and keep the end date
+unless --schedule-until is given too. --schedule-until on its own changes
+only the end date, and --schedule-until "" clears it. --no-schedule removes
+the schedule, and runs no parameter check.`,
 		Args: cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runQueryUpdate(cmd, args, g, name, description, file, publish, draft, params, timeout.Duration())
+			return runQueryUpdate(cmd, args, g, name, description, file, publish, draft, params, schedule,
+				timeout.Duration())
 		},
 	}
 	cmd.Flags().StringVar(&name, "name", "", "rename the saved query")
@@ -289,13 +345,14 @@ which includes an ` + "`rdsh query refresh --param`" + ` that used to work.`,
 	cmd.Flags().BoolVar(&publish, "publish", false, "publish the query, putting it in everyone's query list")
 	cmd.Flags().BoolVar(&draft, "draft", false, "turn the query back into a draft, hiding it from other users")
 	addParamDefinitionFlags(cmd, &params)
+	addScheduleFlags(cmd, &schedule, true)
 	addTimeoutFlag(cmd, &timeout, serverTimeoutUsage)
 	cmd.MarkFlagsMutuallyExclusive("publish", "draft")
 	return cmd
 }
 
 func runQueryUpdate(cmd *cobra.Command, args []string, g *globalFlags, name, description, file string,
-	publish, draft bool, params paramFlagValues, timeout time.Duration) error {
+	publish, draft bool, params paramFlagValues, scheduleFlags scheduleFlagValues, timeout time.Duration) error {
 	// The SQL argument counts as given by being there at all rather than by
 	// being non-empty as it is in create, so that `update <id> "" -f file`
 	// is the conflict it looks like instead of quietly using the file.
@@ -323,6 +380,12 @@ func runQueryUpdate(cmd *cobra.Command, args []string, g *globalFlags, name, des
 	// Read once so a flag that cannot be read at all costs no request. The
 	// rest of the parameter checking needs the query, and waits for it.
 	set, err := parseParamFlags(params)
+	if err != nil {
+		return err
+	}
+	// The same for the schedule: what is left needs the schedule the query
+	// has now.
+	request, err := readScheduleFlags(cmd, scheduleFlags, false)
 	if err != nil {
 		return err
 	}
@@ -358,9 +421,14 @@ func runQueryUpdate(cmd *cobra.Command, args []string, g *globalFlags, name, des
 	case flags.Changed("draft"):
 		u.IsDraft, changed = &draft, true
 	}
+	if request.remove {
+		u.Schedule, changed = &redash.ScheduleChange{}, true
+	}
+	changed = changed || request.sets()
 	if !changed {
 		return errors.New("nothing to change; pass new SQL, --name, --description, --publish, --draft, " +
-			"--param-default, --param-type, or --param-regex")
+			"--param-default, --param-type, --param-regex, --schedule-interval, --schedule-time, " +
+			"--schedule-day, --schedule-until, or --no-schedule")
 	}
 
 	conn, err := resolveConnection(g.profile)
@@ -375,6 +443,12 @@ func runQueryUpdate(cmd *cobra.Command, args []string, g *globalFlags, name, des
 
 	ctx, cancel := withTimeout(cmd.Context(), timeout)
 	defer cancel()
+
+	if request.replaces {
+		if err := checkScheduleInterval(ctx, client, request.interval, timeout); err != nil {
+			return err
+		}
+	}
 
 	// Read first for the version the update sends back. Both calls report a
 	// deadline as an ordinary timeout, unlike create: an update is a single
@@ -405,6 +479,18 @@ func runQueryUpdate(cmd *cobra.Command, args []string, g *globalFlags, name, des
 		options := current.Options
 		options.Parameters = definitions
 		u.Options = &options
+	}
+	if request.sets() {
+		schedule, err := request.compose(current.Schedule)
+		if err != nil {
+			return err
+		}
+		// Against every definition the query will have, whether or not a
+		// flag touched it: the scheduler fills them all from their defaults.
+		if err := checkScheduleParams(finalSQL, definitions); err != nil {
+			return err
+		}
+		u.Schedule = &redash.ScheduleChange{Schedule: schedule}
 	}
 
 	if _, err := client.UpdateQuery(ctx, id, u); err != nil {
