@@ -59,7 +59,7 @@ rdsh query show <url> > q.sql
 rdsh run -f q.sql
 ```
 
-That is how a shared query is answered with current data — the saved query's own stored result is never fetched, so what comes back is always fresh. Use `--format json` instead when the metadata is what is needed (name, description, data source, draft state, URL, the SQL, and the query's visualizations with their stored options, in one object).
+That is how a shared query is answered with current data — the saved query's own stored result is never fetched, so what comes back is always fresh. Use `--format json` instead when the metadata is what is needed (name, description, data source, draft state, URL, the SQL, the query's visualizations with their stored options, and its refresh schedule, in one object).
 
 ## Refreshing what everyone else sees
 

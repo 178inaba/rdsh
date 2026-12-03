@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -1164,9 +1165,56 @@ func TestQueryShowJSON(t *testing.T) {
 		// looking for a visualization can iterate it without a branch —
 		// the same reason the row output prints [] for no rows.
 		"visualizations": []any{},
+		"schedule":       nil,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("output = %v, want %v", got, want)
+	}
+}
+
+// TestQueryShowJSONSchedule pins that the schedule is printed as the server
+// stores it, keys rdsh never sends included: a disabled key is the server's
+// only report that its scheduler gave up on the schedule, and a caller
+// deciding whether the query still refreshes on its own needs to see it.
+// The bytes are compared rather than decoded values, so a reordering or a
+// dropped key on the way out is caught too.
+func TestQueryShowJSONSchedule(t *testing.T) {
+	tests := []struct {
+		name string
+		f    *fakeServer
+		want string
+	}{
+		{
+			name: "stored",
+			f: &fakeServer{savedQuerySchedule: jsontext.Value(
+				`{"until":null,"time":"09:00","interval":86400,"day_of_week":null,"disabled":true}`)},
+			want: `"schedule":{"until":null,"time":"09:00","interval":86400,"day_of_week":null,"disabled":true}}`,
+		},
+		{
+			name: "none",
+			f:    &fakeServer{},
+			want: `"schedule":null}`,
+		},
+		{
+			// Every Redash sends the key; a response without it still has
+			// to print a value a caller can branch on.
+			name: "absent",
+			f:    &fakeServer{omitSchedule: true},
+			want: `"schedule":null}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := tt.f.start(t)
+
+			out, err := runRdsh(t, srv, "", "query", "show", "7", "--format", "json")
+			if err != nil {
+				t.Fatalf("query show error = %v", err)
+			}
+			if !strings.HasSuffix(out, tt.want+"\n") {
+				t.Errorf("output = %s, want it to end with %s", out, tt.want)
+			}
+		})
 	}
 }
 

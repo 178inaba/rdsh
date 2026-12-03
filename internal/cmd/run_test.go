@@ -88,6 +88,11 @@ type fakeServer struct {
 	// visualizations array; nil leaves the key out, which is what a query
 	// with no charts on it reads back as.
 	savedQueryVisualizations []map[string]any
+	// savedQuerySchedule is what GET /api/queries/<id> serves as its
+	// schedule. Redash always sends the key, so nil serves null — a query
+	// with no schedule — unless omitSchedule leaves the key out instead.
+	savedQuerySchedule any
+	omitSchedule       bool
 	// storedColumns makes the query report a linked result carrying these
 	// column names, served from GET /api/query_results/<id>. Nil leaves
 	// latest_query_data_id at zero, which is how a query nobody has
@@ -224,6 +229,9 @@ func (f *fakeServer) start(t *testing.T) *httptest.Server {
 		}
 		if f.savedQueryVisualizations != nil {
 			query["visualizations"] = f.savedQueryVisualizations
+		}
+		if !f.omitSchedule {
+			query["schedule"] = f.savedQuerySchedule
 		}
 		mustJSON(w, query)
 	})

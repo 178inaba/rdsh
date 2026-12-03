@@ -584,13 +584,20 @@ instance. What is printed is the query's own SQL and nothing else, so
 is how a query someone shared is run for a fresh result of its own.
 
 --format json prints one object carrying the query's metadata alongside the
-SQL: id, name, description, data_source_id, is_draft, url, query, and
+SQL: id, name, description, data_source_id, is_draft, url, query,
 visualizations — the charts on the query page, as id, type, name and their
-stored options. That array is the only way to reach a visualization at all:
-Redash has no endpoint that reads one by ID, so it is where both the ID that
-` + "`rdsh visualization update`" + ` and ` + "`delete`" + ` take and the options an
-` + "`--options-file`" + ` edit has to start from come from. json is the only value
---format takes here — a multi-line SQL body does not fit a row format.`,
+stored options — and schedule. That array is the only way to reach a
+visualization at all: Redash has no endpoint that reads one by ID, so it is
+where both the ID that ` + "`rdsh visualization update`" + ` and ` + "`delete`" + ` take
+and the options an ` + "`--options-file`" + ` edit has to start from come from.
+
+schedule is the refresh schedule exactly as Redash stores it, or null when
+the query has none: interval in seconds, time (HH:MM, UTC), day_of_week and
+until (YYYY-MM-DD, UTC). A "disabled": true in it means Redash's scheduler
+gave up on the schedule and no longer runs the query.
+
+json is the only value --format takes here — a multi-line SQL body does not
+fit a row format.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runQueryShow(cmd, args, g, outputFormat, timeout.Duration())
@@ -676,6 +683,15 @@ func writeQueryDetail(w io.Writer, q *redash.Query, url string) error {
 			queryVisualization{ID: v.ID, Type: v.Type, Name: v.Name, Options: options})
 	}
 
+	// The schedule is printed as stored, keys rdsh never sends included: a
+	// disabled key is the server's only report that its scheduler gave up on
+	// the schedule. A response that carried no schedule at all prints null,
+	// as one with none does, so the key always holds a value.
+	schedule := q.Schedule
+	if len(schedule) == 0 {
+		schedule = jsontext.Value("null")
+	}
+
 	return format.WriteObject(w, struct {
 		ID             int                  `json:"id"`
 		Name           string               `json:"name"`
@@ -685,6 +701,7 @@ func writeQueryDetail(w io.Writer, q *redash.Query, url string) error {
 		URL            string               `json:"url"`
 		Query          string               `json:"query"`
 		Visualizations []queryVisualization `json:"visualizations"`
+		Schedule       jsontext.Value       `json:"schedule"`
 	}{
 		ID:             q.ID,
 		Name:           q.Name,
@@ -694,6 +711,7 @@ func writeQueryDetail(w io.Writer, q *redash.Query, url string) error {
 		URL:            url,
 		Query:          q.Query,
 		Visualizations: visualizations,
+		Schedule:       schedule,
 	})
 }
 
