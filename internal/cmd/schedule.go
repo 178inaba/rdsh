@@ -96,7 +96,8 @@ type scheduleFlagValues struct {
 	time     string
 	day      string
 	until    string
-	remove   bool
+	// remove is --no-schedule, which only update has.
+	remove bool
 }
 
 // The flag names, written once because the refusals name them as often as
@@ -149,7 +150,6 @@ type scheduleRequest struct {
 	// nil for the empty string that clears it.
 	untilGiven bool
 	until      *string
-	remove     bool
 }
 
 // sets reports whether the invocation sets a schedule, which is what makes
@@ -159,13 +159,12 @@ func (r scheduleRequest) sets() bool { return r.replaces || r.untilGiven }
 // readScheduleFlags checks everything about the schedule flags that needs
 // neither the server nor the query, so a bad one is refused before anything
 // is sent — on create, before a query is left behind.
-func readScheduleFlags(cmd *cobra.Command, v scheduleFlagValues, create bool) (scheduleRequest, error) {
+func readScheduleFlags(cmd *cobra.Command, v scheduleFlagValues, update bool) (scheduleRequest, error) {
 	changed := cmd.Flags().Changed
 	r := scheduleRequest{
 		replaces:   changed(scheduleIntervalName),
 		interval:   int(v.interval),
 		untilGiven: changed(scheduleUntilName),
-		remove:     v.remove,
 	}
 
 	// The time and day only mean something beside an interval. On update
@@ -173,19 +172,19 @@ func readScheduleFlags(cmd *cobra.Command, v scheduleFlagValues, create bool) (s
 	// its own would silently drop the interval the query has.
 	for _, name := range []string{scheduleTimeName, scheduleDayName} {
 		if changed(name) && !r.replaces {
-			if create {
-				return r, fmt.Errorf("--%s needs --%s", name, scheduleIntervalName)
+			if update {
+				return r, fmt.Errorf("--%s needs --%s alongside it: the interval, time and day "+
+					"are replaced together", name, scheduleIntervalName)
 			}
-			return r, fmt.Errorf("--%s needs --%s alongside it: the interval, time and day "+
-				"are replaced together", name, scheduleIntervalName)
+			return r, fmt.Errorf("--%s needs --%s", name, scheduleIntervalName)
 		}
 	}
-	if create && r.untilGiven && !r.replaces {
+	if !update && r.untilGiven && !r.replaces {
 		return r, fmt.Errorf("--%s needs --%s", scheduleUntilName, scheduleIntervalName)
 	}
 
 	if changed(scheduleTimeName) {
-		if _, err := time.Parse(scheduleTimeLayout, v.time); err != nil || len(v.time) != len(scheduleTimeLayout) {
+		if !isScheduleTime(v.time) {
 			return r, fmt.Errorf("--%s %q is not a time of day written as HH:MM", scheduleTimeName, v.time)
 		}
 		// Stricter than the Redash UI, which offers a time for any interval
@@ -216,12 +215,12 @@ func readScheduleFlags(cmd *cobra.Command, v scheduleFlagValues, create bool) (s
 
 	if r.untilGiven {
 		if v.until == "" {
-			if create {
+			if !update {
 				return r, fmt.Errorf("--%s is empty; pass the date the schedule stops, or leave it out",
 					scheduleUntilName)
 			}
 		} else {
-			if _, err := time.Parse(scheduleDateLayout, v.until); err != nil {
+			if !isScheduleDate(v.until) {
 				return r, fmt.Errorf("--%s %q is not a date written as YYYY-MM-DD", scheduleUntilName, v.until)
 			}
 			if today, ok := untilAhead(v.until); !ok {
@@ -232,6 +231,21 @@ func readScheduleFlags(cmd *cobra.Command, v scheduleFlagValues, create bool) (s
 		}
 	}
 	return r, nil
+}
+
+// isScheduleTime and isScheduleDate are what rdsh sends a schedule's time
+// and end date as, and so also what it accepts back from a stored schedule:
+// the two have to agree, or a value read back could be one rdsh would never
+// have sent. The length check is what refuses 9:00, which the layout alone
+// would parse.
+func isScheduleTime(s string) bool {
+	_, err := time.Parse(scheduleTimeLayout, s)
+	return err == nil && len(s) == len(scheduleTimeLayout)
+}
+
+func isScheduleDate(s string) bool {
+	_, err := time.Parse(scheduleDateLayout, s)
+	return err == nil
 }
 
 // weekdayName reads a day of the week in any case and spells it the way
@@ -293,19 +307,12 @@ func (r scheduleRequest) compose(current jsontext.Value) (*redash.Schedule, erro
 // rdsh does not expect is repaired.
 func storedUntil(current jsontext.Value) *string {
 	var stored struct {
-		Until jsontext.Value `json:"until"`
+		Until *string `json:"until"`
 	}
-	if current.Kind() != '{' || json.Unmarshal(current, &stored) != nil || stored.Until.Kind() != '"' {
+	if json.Unmarshal(current, &stored) != nil || stored.Until == nil || !isScheduleDate(*stored.Until) {
 		return nil
 	}
-	var until string
-	if json.Unmarshal(stored.Until, &until) != nil {
-		return nil
-	}
-	if _, err := time.Parse(scheduleDateLayout, until); err != nil {
-		return nil
-	}
-	return &until
+	return stored.Until
 }
 
 // readStoredSchedule reads the schedule a change of the end date alone
@@ -357,18 +364,12 @@ func readStoredSchedule(current jsontext.Value) (*redash.Schedule, error) {
 		dst   **string
 		valid func(string) bool
 	}{
-		{"time", &s.Time, func(v string) bool {
-			_, err := time.Parse(scheduleTimeLayout, v)
-			return err == nil && len(v) == len(scheduleTimeLayout)
-		}},
+		{"time", &s.Time, isScheduleTime},
 		{"day_of_week", &s.DayOfWeek, func(v string) bool {
 			day, err := weekdayName(v)
 			return err == nil && day == v
 		}},
-		{"until", &s.Until, func(v string) bool {
-			_, err := time.Parse(scheduleDateLayout, v)
-			return err == nil
-		}},
+		{"until", &s.Until, isScheduleDate},
 	} {
 		value := fields[f.key]
 		if value.Kind() == 'n' {

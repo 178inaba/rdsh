@@ -1964,7 +1964,7 @@ const (
 	futureDate = "2099-01-01"
 )
 
-func todayUTC() string { return time.Now().UTC().Format("2006-01-02") }
+func todayUTC() string { return time.Now().UTC().Format(scheduleDateLayout) }
 
 // sentSchedule returns the schedule key of a request body, and whether the
 // body carried the key at all — an explicit null is a removal, an absent key
@@ -2251,11 +2251,7 @@ func TestQueryUpdateRejectsBadSchedules(t *testing.T) {
 			if !strings.Contains(err.Error(), tt.wantErr) {
 				t.Errorf("error = %v, want it to mention %q", err, tt.wantErr)
 			}
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			if f.updated != nil {
-				t.Errorf("update body = %v, want nothing sent", f.updated)
-			}
+			assertNotUpdated(t, f)
 		})
 	}
 }
@@ -2275,11 +2271,7 @@ func TestQueryUpdateHonoursANarrowedIntervalList(t *testing.T) {
 	if !strings.HasSuffix(err.Error(), "pass one of 1h, 1d") {
 		t.Errorf("error = %v, want it to list exactly the instance's intervals, 1h and 1d", err)
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.updated != nil {
-		t.Errorf("update body = %v, want nothing sent", f.updated)
-	}
+	assertNotUpdated(t, f)
 }
 
 // TestQueryUpdateNoSchedule covers removing a schedule: an explicit null,
@@ -2391,11 +2383,7 @@ func TestQueryUpdateScheduleChecksParameters(t *testing.T) {
 			if !strings.Contains(err.Error(), tt.wantErr) {
 				t.Errorf("error = %v, want it to mention %q", err, tt.wantErr)
 			}
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			if f.updated != nil {
-				t.Errorf("update body = %v, want nothing sent", f.updated)
-			}
+			assertNotUpdated(t, f)
 		})
 	}
 }

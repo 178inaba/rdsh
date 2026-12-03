@@ -158,7 +158,7 @@ func runQueryCreate(cmd *cobra.Command, args []string, g *globalFlags, name, des
 	}
 
 	// The schedule too, all but the one check that needs the server.
-	request, err := readScheduleFlags(cmd, scheduleFlags, true)
+	request, err := readScheduleFlags(cmd, scheduleFlags, false)
 	if err != nil {
 		return err
 	}
@@ -385,7 +385,7 @@ func runQueryUpdate(cmd *cobra.Command, args []string, g *globalFlags, name, des
 	}
 	// The same for the schedule: what is left needs the schedule the query
 	// has now.
-	request, err := readScheduleFlags(cmd, scheduleFlags, false)
+	request, err := readScheduleFlags(cmd, scheduleFlags, true)
 	if err != nil {
 		return err
 	}
@@ -421,7 +421,7 @@ func runQueryUpdate(cmd *cobra.Command, args []string, g *globalFlags, name, des
 	case flags.Changed("draft"):
 		u.IsDraft, changed = &draft, true
 	}
-	if request.remove {
+	if scheduleFlags.remove {
 		u.Schedule, changed = &redash.ScheduleChange{}, true
 	}
 	changed = changed || request.sets()
@@ -443,12 +443,6 @@ func runQueryUpdate(cmd *cobra.Command, args []string, g *globalFlags, name, des
 
 	ctx, cancel := withTimeout(cmd.Context(), timeout)
 	defer cancel()
-
-	if request.replaces {
-		if err := checkScheduleInterval(ctx, client, request.interval, timeout); err != nil {
-			return err
-		}
-	}
 
 	// Read first for the version the update sends back. Both calls report a
 	// deadline as an ordinary timeout, unlike create: an update is a single
@@ -489,6 +483,13 @@ func runQueryUpdate(cmd *cobra.Command, args []string, g *globalFlags, name, des
 		// flag touched it: the scheduler fills them all from their defaults.
 		if err := checkScheduleParams(finalSQL, definitions); err != nil {
 			return err
+		}
+		// Last of the checks, so a refusal the query alone decides costs
+		// no request.
+		if request.replaces {
+			if err := checkScheduleInterval(ctx, client, request.interval, timeout); err != nil {
+				return err
+			}
 		}
 		u.Schedule = &redash.ScheduleChange{Schedule: schedule}
 	}
