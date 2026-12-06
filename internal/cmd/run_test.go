@@ -49,6 +49,11 @@ const (
 // test asks for its own.
 const defaultSavedQuerySQL = "SELECT 1"
 
+// defaultRefreshIntervals is REDASH_QUERY_REFRESH_INTERVALS's default, the
+// list an instance nobody narrowed offers.
+var defaultRefreshIntervals = []int{60, 300, 600, 900, 1800, 3600, 7200, 10800, 14400, 18000, 21600,
+	25200, 28800, 32400, 36000, 39600, 43200, 86400, 604800, 1209600, 2592000}
+
 // fakeServer emulates just enough of Redash for the command layer: the
 // submit response already carries a finished (or never-finishing) job so
 // tests do not depend on the client's poll interval. The hang* fields make
@@ -88,6 +93,17 @@ type fakeServer struct {
 	// visualizations array; nil leaves the key out, which is what a query
 	// with no charts on it reads back as.
 	savedQueryVisualizations []map[string]any
+	// savedQuerySchedule is what GET /api/queries/<id> serves as its
+	// schedule. Redash always sends the key, so nil serves null — a query
+	// with no schedule — unless omitSchedule leaves the key out instead.
+	savedQuerySchedule any
+	omitSchedule       bool
+	// refreshIntervals is what GET /api/config serves as
+	// client_config.queryRefreshIntervals; nil serves Redash's own default
+	// list. configReads counts the requests, so a test can assert that a
+	// command never asked.
+	refreshIntervals []int
+	configReads      int
 	// storedColumns makes the query report a linked result carrying these
 	// column names, served from GET /api/query_results/<id>. Nil leaves
 	// latest_query_data_id at zero, which is how a query nobody has
@@ -225,7 +241,22 @@ func (f *fakeServer) start(t *testing.T) *httptest.Server {
 		if f.savedQueryVisualizations != nil {
 			query["visualizations"] = f.savedQueryVisualizations
 		}
+		if !f.omitSchedule {
+			query["schedule"] = f.savedQuerySchedule
+		}
 		mustJSON(w, query)
+	})
+	mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, _ *http.Request) {
+		f.mu.Lock()
+		f.configReads++
+		intervals := f.refreshIntervals
+		f.mu.Unlock()
+		if intervals == nil {
+			intervals = defaultRefreshIntervals
+		}
+		mustJSON(w, map[string]any{"org_slug": "default", "client_config": map[string]any{
+			"queryRefreshIntervals": intervals,
+		}})
 	})
 	mux.HandleFunc(fmt.Sprintf("POST /api/queries/%d/results", savedQueryID),
 		func(w http.ResponseWriter, r *http.Request) {

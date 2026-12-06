@@ -324,6 +324,42 @@ func checkParamCoverage(sql string, params []redash.QueryParameter, set *paramFl
 	return nil
 }
 
+// checkScheduleParams holds a query being given a schedule to what a
+// scheduled run can fill: the scheduler substitutes each parameter's stored
+// default and nothing else, so a placeholder without one fails every run.
+//
+// It is not checkParamCoverage, which answers a different question. That
+// one refuses range and section placeholders outright, because rdsh cannot
+// define them — but one the Redash UI defined with a default is exactly
+// what a scheduled run fills. And it looks only at definitions some flag
+// touched, where this has to look at every one: a parameter the UI defined
+// without a default is the case that fails here. The definition is found by
+// the placeholder's name up to the first dot, which is how a range's
+// {{created.start}} and {{created.end}} reach the definition named created.
+func checkScheduleParams(sql string, params []redash.QueryParameter) error {
+	placeholders, err := collectPlaceholders(sql)
+	if err != nil {
+		return err
+	}
+	hasDefault := make(map[string]bool, len(params))
+	for _, p := range params {
+		hasDefault[p.Name] = !noDefault(p.Value)
+	}
+	var missing []string
+	for _, ph := range placeholders {
+		name, _, _ := strings.Cut(ph.name, ".")
+		if !hasDefault[name] {
+			missing = append(missing, ph.String())
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("a scheduled run fills each parameter from its stored default, and %s has none, "+
+			"so every run would fail; give it one with --param-default, or in the Redash UI for a "+
+			"parameter rdsh cannot define", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
 // checkParamValues holds every definition the invocation touched to its
 // effective type, and rewrites the defaults that came from a flag into the
 // JSON the Redash UI would have stored. A stored default is checked but

@@ -1,8 +1,8 @@
 // Package redash is a minimal Redash REST API client covering query
 // execution, ad-hoc and by saved-query ID: submit, poll, fetch, cancel,
 // plus saved-query creation, reading and editing, reading a stored result by
-// ID, visualization creation, editing and deletion, data-source listing and
-// a session check for login verification.
+// ID, visualization creation, editing and deletion, data-source listing, the
+// instance's schedule intervals and a session check for login verification.
 package redash
 
 import (
@@ -114,6 +114,49 @@ type Query struct {
 	// they are the only way to reach a visualization at all, since Redash
 	// has no endpoint that reads one by its ID.
 	Visualizations []Visualization `json:"visualizations"`
+	// Schedule is the refresh schedule as the server holds it, kept as the
+	// JSON it arrived as rather than decoded into a Schedule: Redash stores
+	// whatever a client sent without validating it, and its own scheduler
+	// adds a disabled key to one it fails on, so a shape rdsh does not
+	// expect must not be what makes reading the query fail. Nil means the
+	// response had no schedule key; a query without a schedule carries
+	// null.
+	Schedule jsontext.Value `json:"schedule"`
+}
+
+// Schedule is a refresh schedule as rdsh sends one. None of the fields is
+// omitted when empty, and that is the point: the scheduler reads all four
+// keys by subscript, so an object missing one raises there and the server
+// marks the schedule disabled rather than reporting anything. There is no
+// field for that disabled key either, so a schedule sent from here is never
+// one the server already gave up on.
+type Schedule struct {
+	// Interval is the number of seconds between runs.
+	Interval int `json:"interval"`
+	// Time is the time of day to run at, HH:MM in UTC.
+	Time *string `json:"time"`
+	// DayOfWeek is the English day name, as Python's calendar.day_name
+	// spells it, that a weekly schedule runs on.
+	DayOfWeek *string `json:"day_of_week"`
+	// Until is the date, YYYY-MM-DD in UTC, the schedule stops on.
+	Until *string `json:"until"`
+}
+
+// ScheduleChange is what an update says about a query's schedule: a nil
+// Schedule removes it. It exists because the two have to be told apart on
+// the wire — removing one is an explicit null, where leaving the schedule
+// as it is leaves the key out, and a plain pointer can only express one of
+// them.
+type ScheduleChange struct {
+	Schedule *Schedule
+}
+
+// MarshalJSONTo writes the schedule, or null for none.
+func (c ScheduleChange) MarshalJSONTo(enc *jsontext.Encoder) error {
+	if c.Schedule == nil {
+		return enc.WriteToken(jsontext.Null)
+	}
+	return json.MarshalEncode(enc, c.Schedule)
 }
 
 // Visualization is one chart or table shown on a saved query's page.
@@ -209,6 +252,9 @@ type NewQuery struct {
 	// here link an existing result to the query at creation time; nil
 	// leaves the options key out.
 	Options *QueryOptions `json:"options,omitzero"`
+	// Schedule is the refresh schedule the query is saved with; nil saves
+	// it without one.
+	Schedule *Schedule `json:"schedule,omitzero"`
 }
 
 // QueryUpdate holds the fields to change on a saved query; a nil field is
@@ -224,6 +270,9 @@ type QueryUpdate struct {
 	// leaves the key out, which is what keeps an update of the query's
 	// metadata alone from clearing its parameter definitions.
 	Options *QueryOptions `json:"options,omitzero"`
+	// Schedule replaces the query's whole schedule, or removes it; nil
+	// leaves it as it is.
+	Schedule *ScheduleChange `json:"schedule,omitzero"`
 	// Version opts into the server's conflict check: set it to the version
 	// of the query this update was composed from and a competing edit fails
 	// the update instead of being silently overwritten. Left nil, the
@@ -604,6 +653,27 @@ func (c *Client) ListDataSources(ctx context.Context) ([]DataSource, error) {
 		return nil, err
 	}
 	return dss, nil
+}
+
+// QueryRefreshIntervals returns the schedule intervals, in seconds, the
+// instance offers. They are an administrator's setting that the Redash UI
+// enforces and the API does not, so a client that means to respect it has
+// to read it from here.
+func (c *Client) QueryRefreshIntervals(ctx context.Context) ([]int, error) {
+	var resp struct {
+		ClientConfig struct {
+			// A pointer, so a server that leaves the key out is told apart
+			// from one that offers no interval at all.
+			QueryRefreshIntervals *[]int `json:"queryRefreshIntervals"`
+		} `json:"client_config"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/api/config", nil, &resp); err != nil {
+		return nil, err
+	}
+	if resp.ClientConfig.QueryRefreshIntervals == nil {
+		return nil, errors.New("GET /api/config: the server reported no queryRefreshIntervals")
+	}
+	return *resp.ClientConfig.QueryRefreshIntervals, nil
 }
 
 // GetSession verifies the base URL and API key with an authenticated
