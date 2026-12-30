@@ -1,5 +1,15 @@
 # Changelog
 
+## [v1.0.7](https://github.com/178inaba/rdsh/compare/v1.0.6...v1.0.7) - 2026-12-30
+
+### Changes
+- Refer to the renamed sibling CLI as atlio in CLAUDE.md by @178inaba in https://github.com/178inaba/rdsh/pull/110
+- Let query create and update set a refresh schedule, and show it by @178inaba in https://github.com/178inaba/rdsh/pull/111
+### Dependency updates
+- Bump golang.org/x/term from 0.47.0 to 0.48.0 by @dependabot[bot] in https://github.com/178inaba/rdsh/pull/107
+- Bump golangci/golangci-lint from v2.15.0 to v2.16.0 by @dependabot[bot] in https://github.com/178inaba/rdsh/pull/112
+- Bump golang.org/x/term from 0.48.0 to 0.49.0 by @dependabot[bot] in https://github.com/178inaba/rdsh/pull/113
+
 ## [v1.0.6](https://github.com/178inaba/rdsh/compare/v1.0.5...v1.0.6) - 2026-11-11
 
 ### Changes
